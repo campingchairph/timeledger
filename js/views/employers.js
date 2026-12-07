@@ -2,6 +2,7 @@ import { S, get, save, remove, today, employerName, contractStatus, contractRate
 import { h, mount, badge, empty, formModal, confirmDialog, toast, imageToDataUrl, askReason } from '../ui.js';
 import * as C from '../calc.js';
 import { allZones, allCurrencies } from '../tz.js';
+import { DEFAULT_INVOICE_EMAIL } from './invoices.js';
 
 let showArchived = false;
 const zoneOpts = () => allZones().map(z => [z, z]);
@@ -158,6 +159,9 @@ async function contractForm(existing, employerId) {
     { name: 'po_mask', label: 'PO number format', placeholder: 'e.g. ABC######', hint: '# = digit, A = letter, anything else must match exactly. No spaces.' },
     { name: 'require_timesheets', label: 'Timesheets must be up to date before invoicing', type: 'checkbox', full: true },
     { name: 'invoice_process_notes', label: 'Process notes', type: 'textarea', rows: 3, full: true },
+    { name: 'h_mail', type: 'html', html: h`<h3 class="mt">Invoice email draft</h3><p class="small muted">What the email to the invoices address says. Placeholders: <code>{po}</code> PO number, <code>{month}</code> billing month or period, <code>{name}</code> your name. Nothing from TimeLedger (invoice numbers, files) is added.</p>` },
+    { name: 'invoice_email_subject', label: 'Subject', placeholder: DEFAULT_INVOICE_EMAIL.subject, full: true },
+    { name: 'invoice_email_body', label: 'Body', type: 'textarea', rows: 7, placeholder: DEFAULT_INVOICE_EMAIL.body, full: true },
   ];
   const values = existing ? { ...existing, daily_cap_hours: existing.daily_availability_limit_minutes ? C.hundredthsToString(C.minutesToCenti(existing.daily_availability_limit_minutes)) : '' }
     : { status: 'active', start_date: today(), currency: emp?.default_currency, primary_timezone: p?.home_timezone, secondary_timezone: emp?.default_timezone !== p?.home_timezone ? emp?.default_timezone : '', approval_contact_name: emp?.primary_contact_name };

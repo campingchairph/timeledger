@@ -44,13 +44,49 @@ function confirmationEmail(inv) {
     body: `Hi ${firstName(c.preinvoice_contact_name)},\n\nFor ${period} I'd like to invoice ${hours} hours${inv.rate_snapshot ? ` at ${inv.currency} ${inv.rate_snapshot}/h` : ''}, a total of ${C.fmtMoney(C.invoiceTotal(inv), inv.currency)}.\n\n${timesheetCheck(inv).ok ? 'My timesheets for the period are up to date. ' : ''}Could you please check and issue a PO number?\n\nThank you,\n${p.full_name || ''}`,
   };
 }
+// The email to the client's invoices address. Only the PO and the month by default — TimeLedger is a
+// personal tool, so nothing app-specific (invoice numbers, amounts, files) goes into it unless the
+// contract's own template adds it.
+export const DEFAULT_INVOICE_EMAIL = {
+  subject: 'PO {po} – {month}',
+  body: 'Hello,\n\nPlease see below for my invoice for the month of {month}.\n\nPO number: {po}\n\nKind regards,\n{name}',
+};
 function invoiceEmail(inv) {
   const c = get('contracts', inv.contract_id), p = profile() || {};
-  return {
-    to: c.invoice_send_to,
-    subject: `Invoice ${inv.invoice_number} — ${inv.po_number || ''} — ${p.full_name || ''}`.replace(/ — {2}/g, ' — ').trim(),
-    body: `Hello,\n\nPlease find attached invoice ${inv.invoice_number}${inv.po_number ? ` (PO ${inv.po_number})` : ''} for ${C.fmtDate(inv.period_start)} – ${C.fmtDate(inv.period_end)}, total ${C.fmtMoney(C.invoiceTotal(inv), inv.currency)}.\n\nKind regards,\n${p.full_name || ''}`,
+  const vars = {
+    po: inv.po_number || '[PO NUMBER]', name: p.full_name || '',
+    month: inv.invoice_cycle_month ? monthLabel(inv.period_start) : `${C.fmtDate(inv.period_start)} – ${C.fmtDate(inv.period_end)}`,
   };
+  const fill = tpl => tpl.replace(/\{(po|month|name)\}/g, (_, k) => vars[k]);
+  return {
+    to: c.invoice_send_to || '',
+    subject: fill(c.invoice_email_subject || DEFAULT_INVOICE_EMAIL.subject),
+    body: fill(c.invoice_email_body || DEFAULT_INVOICE_EMAIL.body),
+  };
+}
+
+// Shows a ready-to-send draft: edit it, copy each part, or open it in the phone's/computer's mail app.
+// Nothing is sent from TimeLedger.
+function emailDraft({ to, subject, body }, title = 'Email draft') {
+  const { el } = openDialog({
+    title, wide: true,
+    body: h`<div class="form-grid">
+      <label class="field full"><span>To</span><div class="btn-row"><input data-to value="${to}" style="flex:1"><button class="btn sm" type="button" data-copy="to">Copy</button></div></label>
+      <label class="field full"><span>Subject</span><div class="btn-row"><input data-subject value="${subject}" style="flex:1"><button class="btn sm" type="button" data-copy="subject">Copy</button></div></label>
+      <label class="field full"><span>Message</span><textarea data-body rows="9">${body}</textarea></label>
+      <div class="btn-row full"><button class="btn sm" type="button" data-copy="body">Copy message</button><span class="small muted">Edits here are for this email only.</span></div>
+    </div>`,
+    actions: h`<span class="grow"></span><button class="btn" data-close>Close</button><button class="btn primary" data-open-mail>Open in mail app</button>`,
+  });
+  const val = k => el.querySelector(`[data-${k}]`).value;
+  el.addEventListener('click', async e => {
+    const k = e.target.closest('[data-copy]')?.dataset.copy;
+    if (k) {
+      try { await navigator.clipboard.writeText(val(k)); toast(`${k === 'body' ? 'Message' : k[0].toUpperCase() + k.slice(1)} copied`); }
+      catch { toast('Copy failed — select the text and copy it manually', 'warn'); }
+    }
+    if (e.target.closest('[data-open-mail]')) location.href = mailto(val('to'), val('subject'), val('body'));
+  });
 }
 
 // ---------- month-end ----------
@@ -279,11 +315,11 @@ function processPanel(inv) {
       ${c.require_timesheets ? step(ts.ok, ++n, 'Timesheets up to date', ts.ok ? 'Every logged day in the period has a submitted timesheet.' :
         h`${ts.unsubmitted.length ? h`Not yet submitted: ${ts.unsubmitted.map(C.fmtDate).join(', ')}. ` : ''}${ts.unresolved.length ? h`${ts.unresolved.length} submission(s) rejected or awaiting clarification. ` : ''}<a href="#/approvals">Record submissions →</a>`) : ''}
       ${c.preinvoice_contact_email ? step(!!inv.confirmation_sent_at, ++n, `Confirm hours & amount with ${c.preinvoice_contact_name || c.preinvoice_contact_email}`,
-        inv.confirmation_sent_at ? `Emailed ${C.fmtDate(inv.confirmation_sent_at)}` : h`<div class="btn-row mt"><a class="btn sm" data-mail="confirm" href="${mailto(...Object.values(confirmationEmail(inv)))}">Write email to ${firstName(c.preinvoice_contact_name)}</a><button class="btn sm primary" data-act="confirmed">I've emailed ${firstName(c.preinvoice_contact_name)}</button></div>`) : ''}
+        inv.confirmation_sent_at ? `Emailed ${C.fmtDate(inv.confirmation_sent_at)}` : h`<div class="btn-row mt"><button class="btn sm" data-act="draft-confirm">Draft email to ${firstName(c.preinvoice_contact_name)}</button><button class="btn sm primary" data-act="confirmed">I've emailed ${firstName(c.preinvoice_contact_name)}</button></div>`) : ''}
       ${c.po_required || c.po_mask ? step(!!inv.po_number, ++n, 'Add the PO number', inv.po_number ? h`<b class="po">${inv.po_number}</b>${issued ? '' : h` <button class="btn sm ghost" data-act="po">Change</button>`}` :
         h`Exactly ${c.po_mask} — no spaces. <div class="btn-row mt"><button class="btn sm primary" data-act="po">Enter PO number</button></div>`) : ''}
       ${step(issued, ++n, `Send only to ${c.invoice_send_to || 'the client'}`, issued ? `Sent ${C.fmtDate(inv.sent_at_utc)}` : blockers.length ? h`<span class="muted">Locked until: ${blockers.join(' · ')}</span>` :
-        h`Print or save the PDF, attach it to the email, then mark it sent.<div class="btn-row mt"><button class="btn sm" data-act="print">Print / PDF</button>${c.invoice_send_to ? h`<a class="btn sm" href="${mailto(...Object.values(invoiceEmail(inv)))}">Write email</a>` : ''}<button class="btn sm primary" data-act="sent">Mark as sent</button></div>`)}
+        h`Draft the email (PO and month only), send it from your own mail, then mark it sent here.<div class="btn-row mt"><button class="btn sm" data-act="draft-send">Draft email</button><button class="btn sm primary" data-act="sent">Mark as sent</button></div>`)}
     </ol>
     ${c.invoice_process_notes ? h`<details class="mt"><summary class="small">Client's rules</summary><p class="small pre">${c.invoice_process_notes}</p></details>` : ''}
   </div>`;
@@ -336,6 +372,8 @@ function detail(inv) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (!act) return;
     if (act === 'print') return printInvoice(get('invoices', inv.id));
+    if (act === 'draft-confirm') return emailDraft(confirmationEmail(get('invoices', inv.id)), `Email to ${c.preinvoice_contact_name || 'confirm hours'}`);
+    if (act === 'draft-send') return emailDraft(invoiceEmail(get('invoices', inv.id)), `Email to ${c.invoice_send_to}`);
     if (act === 'file') { close(); return A.uploadEvidence({ contract_id: inv.contract_id, related_work_date: inv.invoice_date, evidence_type: 'submitted_invoice', description: `Invoice ${inv.invoice_number}` }); }
     if (act === 'pay') { close(); return paymentForm(inv); }
     if (act === 'confirmed') {

@@ -251,26 +251,67 @@ export function printHtml(html, title) {
   requestAnimationFrame(() => window.print());
 }
 
-export function printInvoice(inv) {
+// A plain, standalone invoice: the freelancer's and client's details, the PO, the lines and the total.
+// No app name, report notes or generated-by footer — it is sent to the client as the user's own document.
+// Drafts use the current profile/employer details (so late edits show); issued invoices use their snapshots.
+export function invoiceHtml(inv) {
   const c = get('contracts', inv.contract_id), e = get('employers', c?.employer_id);
-  const p = inv.from_snapshot_json || profile() || {};
-  const bt = inv.bill_to_snapshot_json || {};
-  const allocs = S.allocations.filter(a => a.invoice_id === inv.id).map(a => ({ a, ap: get('approvals', a.approval_record_id) }));
-  const rows = allocs.map(({ a, ap }) => ({ d: ap ? `${C.fmtDate(ap.period_start)} – ${C.fmtDate(ap.period_end)}` : '', desc: 'Approved hours', h: a.hours_allocated + ' h', r: a.hours_allocated > 0 ? C.fmtMoney(Math.round(a.amount_minor / C.toCenti(a.hours_allocated) * 100), inv.currency) : '', amt: C.fmtMoney(a.amount_minor, inv.currency) }));
-  if (inv.unapproved_centi) rows.push({ d: '', desc: `Additional hours (not recorded as approved): ${inv.unapproved_reason}`, h: C.fmtCenti(inv.unapproved_centi), r: '', amt: '' });
-  const section = { title: 'Line items', columns: [{ label: 'Period', key: 'd' }, { label: 'Description', key: 'desc' }, { label: 'Hours', key: 'h', num: true }, { label: 'Rate', key: 'r', num: true }, { label: `Amount (${inv.currency})`, key: 'amt', num: true }], rows, totals: [
-    { desc: 'Subtotal', amt: C.fmtMoney(inv.subtotal_minor, inv.currency) },
-    ...(inv.adjustments_minor ? [{ desc: `Adjustment ${inv.adjustment_reason || ''}`, amt: C.fmtMoney(inv.adjustments_minor, inv.currency) }] : []),
-    { desc: 'Total due', amt: C.fmtMoney(C.invoiceTotal(inv), inv.currency) },
-  ] };
-  const report = {
-    title: `Invoice ${inv.invoice_number}`, from: inv.period_start, to: inv.period_end, contracts: c ? [c] : [], generated_at_utc: new Date().toISOString(),
-    summary: [
-      ...(inv.po_number || c?.po_required ? [['PO number', inv.po_number || 'MISSING — do not send']] : []),
-      ['Invoice date', C.fmtDate(inv.invoice_date)], ['Payment terms', c?.payment_terms_text || ''], ['Due (estimate)', inv.due_date ? C.fmtDate(inv.due_date) : ''], ['Currency', inv.currency], ['Total due', C.fmtMoney(C.invoiceTotal(inv), inv.currency)]].filter(r => r[1]),
-    sections: [section], notes: [c?.invoice_requirements ? `Supporting detailed timesheets available on request (${c.invoice_requirements}).` : '', inv.notes || ''].filter(Boolean),
+  const issued = C.invoiceIssued(inv);
+  const p = (issued && inv.from_snapshot_json) || profile() || {};
+  const snap = inv.bill_to_snapshot_json || {};
+  const bt = {
+    name: snap.name || e?.legal_name || '', contact: snap.contact || '',
+    address: snap.address || (issued ? '' : e?.address) || '', reg: snap.registration_number || e?.registration_number || '',
+    tax: snap.tax_number || e?.tax_number || '',
   };
-  const hd = { client_name: bt.name, client_contact: bt.contact, client_address: bt.address, client_email: bt.email, reference: [inv.po_number && `PO ${inv.po_number}`, bt.reference].filter(Boolean).join(' · '), client_logo: e?.logo, accent: e?.accent,
-    freelancer_name: p.full_name, freelancer_address: p.address, freelancer_email: p.email, freelancer_phone: p.phone, freelancer_tax_id: p.tax_id, freelancer_logo: p.logo };
-  printHtml(reportHtml(report, hd), `Invoice ${inv.invoice_number}`);
+  const period = inv.invoice_cycle_month
+    ? new Date(C.dateToMs(inv.period_start)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    : `${C.fmtDate(inv.period_start)} – ${C.fmtDate(inv.period_end)}`;
+  const allocs = S.allocations.filter(a => a.invoice_id === inv.id);
+  const byRate = new Map();
+  for (const a of allocs) {
+    const centi = C.toCenti(a.hours_allocated);
+    const rate = centi ? Math.round(a.amount_minor / centi * 100) : 0;
+    const r = byRate.get(rate) || { centi: 0, minor: 0 };
+    r.centi += centi; r.minor += a.amount_minor;
+    byRate.set(rate, r);
+  }
+  const lines = [...byRate].map(([rate, r]) => ({ desc: `${c?.title || 'Services'} — ${period}`, qty: C.fmtCenti(r.centi), rate: C.fmtMoney(rate, inv.currency) + ' / hour', amt: C.fmtMoney(r.minor, inv.currency) }));
+  if (inv.unapproved_centi) {
+    const extra = inv.subtotal_minor - allocs.reduce((x, a) => x + a.amount_minor, 0);
+    lines.push({ desc: `Additional hours — ${period}`, qty: C.fmtCenti(inv.unapproved_centi), rate: '', amt: C.fmtMoney(extra, inv.currency) });
+  }
+  if (inv.adjustments_minor) lines.push({ desc: inv.adjustment_reason || 'Adjustment', qty: '', rate: '', amt: C.fmtMoney(inv.adjustments_minor, inv.currency) });
+  const block = (label, rows) => `<div><div class="lbl">${label}</div><div class="pre">${esc(rows.filter(Boolean).join('\n'))}</div></div>`;
+  const meta = [['Invoice number', inv.invoice_number], ['Invoice date', C.fmtDate(inv.invoice_date)], ['PO number', inv.po_number || (c?.po_required ? 'MISSING' : '')], ['Period', period]].filter(r => r[1]);
+  return `<style>
+    .inv{font:10.5pt/1.45 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#1b1e24;background:#fff;max-width:186mm;margin:0 auto;padding:4mm 0}
+    .inv h1{font-size:26pt;letter-spacing:-.02em;margin:0 0 2mm;font-weight:600}
+    .inv .top{display:flex;justify-content:space-between;gap:12mm;align-items:flex-start;margin-bottom:10mm}
+    .inv table{border-collapse:collapse}.inv th,.inv td{border:0;padding:0;background:none;font:inherit;color:inherit;letter-spacing:normal;text-transform:none}
+    .inv tr:hover{background:none}
+    .inv .meta{font-size:10pt}.inv .meta td{padding:1.2mm 0 1.2mm 8mm;text-align:right}.inv .meta td:first-child{color:#5d6370;padding-left:0;text-align:left}
+    .inv .meta tr.inv-po td{font-weight:700}.inv .meta tr.inv-po td:last-child{font-size:12.5pt;letter-spacing:.03em;color:#1b1e24}
+    .inv .parties{display:grid;grid-template-columns:1fr 1fr;gap:10mm;margin-bottom:10mm}
+    .inv .lbl{font-size:8pt;text-transform:uppercase;letter-spacing:.08em;color:#5d6370;margin-bottom:1.5mm}.inv .pre{white-space:pre-wrap}
+    .inv table.lines{width:100%;border-collapse:collapse;font-size:10pt}
+    .inv .lines th{text-align:left;white-space:nowrap;font-weight:600;color:#5d6370;font-size:8.5pt;text-transform:uppercase;letter-spacing:.05em;border-bottom:1.5px solid #1b1e24;padding:2mm 0}
+    .inv .lines td{padding:3mm 0;border-bottom:1px solid #e3e5ea;vertical-align:top}.inv .num{text-align:right;white-space:nowrap}
+    .inv .lines th.num,.inv .lines td.num{padding-left:6mm}
+    .inv .total td{border-bottom:0;padding-top:4mm;font-size:12.5pt;font-weight:700}
+    .inv .terms{margin-top:10mm;font-size:9.5pt;color:#3c414b}
+  </style>
+  <div class="inv">
+    <div class="top"><div><h1>Invoice</h1>${block('From', [p.full_name, p.address, p.email, p.phone, p.tax_id && 'Tax ID: ' + p.tax_id])}</div>
+      <table class="meta">${meta.map(([k, v]) => `<tr class="${k === 'PO number' ? 'inv-po' : ''}"><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></div>
+    <div class="parties">${block('Bill to', [bt.name, bt.contact && 'Attn: ' + bt.contact, bt.address, bt.reg && 'Company no. ' + bt.reg, bt.tax && 'VAT no. ' + bt.tax])}<div></div></div>
+    <table class="lines"><thead><tr><th>Description</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">Amount (${esc(inv.currency)})</th></tr></thead>
+      <tbody>${lines.map(l => `<tr><td>${esc(l.desc)}</td><td class="num">${esc(l.qty)}</td><td class="num">${esc(l.rate)}</td><td class="num">${esc(l.amt)}</td></tr>`).join('')}
+      <tr class="total"><td colspan="3">Total due</td><td class="num">${esc(C.fmtMoney(C.invoiceTotal(inv), inv.currency))}</td></tr></tbody></table>
+    <div class="terms">${[c?.payment_terms_text && `Payment terms: ${c.payment_terms_text}.`, p.invoice_note, inv.notes].filter(Boolean).map(t => `<p>${esc(t)}</p>`).join('')}</div>
+  </div>`;
+}
+
+export function printInvoice(inv) {
+  printHtml(invoiceHtml(inv), `Invoice ${inv.invoice_number}${inv.po_number ? ' - ' + inv.po_number : ''}`);
 }

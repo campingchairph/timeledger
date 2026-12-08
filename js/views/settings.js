@@ -14,6 +14,7 @@ const PROFILE_FIELDS = [
   { name: 'address', label: 'Address', type: 'textarea', rows: 3, full: true }, { name: 'tax_id', label: 'Tax ID (optional)' },
   { name: 'home_currency', label: 'Home currency', type: 'select', options: [] }, { name: 'home_timezone', label: 'Home timezone', type: 'select', options: [] },
   { name: 'limit_hours', label: 'Personal daily availability limit (hours)', type: 'hours', hint: 'Applies across all employers combined. A personal boundary, not guaranteed work.' },
+  { name: 'invoice_note', label: 'Note printed on your invoices (optional)', type: 'textarea', rows: 2, full: true, hint: 'e.g. "Payment to the bank account on my supplier form." Avoid putting full account numbers here unless the client needs them.' },
   { name: 'logo_file', label: 'Signature / logo for reports (optional)', type: 'file', accept: 'image/*' },
 ];
 

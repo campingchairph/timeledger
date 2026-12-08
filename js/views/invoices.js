@@ -44,13 +44,18 @@ function confirmationEmail(inv) {
     body: `Hi ${firstName(c.preinvoice_contact_name)},\n\nFor ${period} I'd like to invoice ${hours} hours${inv.rate_snapshot ? ` at ${inv.currency} ${inv.rate_snapshot}/h` : ''}, a total of ${C.fmtMoney(C.invoiceTotal(inv), inv.currency)}.\n\n${timesheetCheck(inv).ok ? 'My timesheets for the period are up to date. ' : ''}Could you please check and issue a PO number?\n\nThank you,\n${p.full_name || ''}`,
   };
 }
-// The email to the client's invoices address. Only the PO and the month by default — TimeLedger is a
-// personal tool, so nothing app-specific (invoice numbers, amounts, files) goes into it unless the
-// contract's own template adds it.
+// The covering email for the invoice PDF sent to the client's invoices address: PO and month only.
+// The invoice document itself (with the PO printed on it) is attached by the user in their mail app.
 export const DEFAULT_INVOICE_EMAIL = {
-  subject: 'PO {po} – {month}',
-  body: 'Hello,\n\nPlease see below for my invoice for the month of {month}.\n\nPO number: {po}\n\nKind regards,\n{name}',
+  subject: 'Invoice – PO {po} – {month}',
+  body: 'Hello,\n\nPlease find attached my invoice for {month}.\n\nPO number: {po}\n\nKind regards,\n{name}',
 };
+
+// An invoice number must never look like the client's PO (their system auto-reads POs).
+function poLookalike(c, number) {
+  const lit = (c?.po_mask || '').split(/[#A]/)[0];
+  return lit.length >= 2 && number.toUpperCase().replace(/[^A-Z0-9]/g, '').startsWith(lit.toUpperCase());
+}
 function invoiceEmail(inv) {
   const c = get('contracts', inv.contract_id), p = profile() || {};
   const vars = {
@@ -270,6 +275,7 @@ export async function invoiceForm(prefill = {}) {
       if (extra && !v.extra_reason) throw new Error('A reason is required to invoice unapproved hours.');
       if (!lines.length && !extra) throw new Error('Select at least one approved period.');
       if (S.invoices.some(i => i.invoice_number === v.invoice_number && get('contracts', i.contract_id)?.employer_id === c.employer_id)) throw new Error('That invoice number is already used for this employer.');
+      if (poLookalike(c, v.invoice_number)) throw new Error(`Invoice number looks like a PO (${c.po_mask}). Use your own prefix, e.g. your initials — change the default under Employers & Contracts → Edit details.`);
       const po = v.po_number.replace(/\s+/g, '').toUpperCase();
       if (po && c.po_mask && !C.poMatches(c.po_mask, po)) throw new Error(`PO number must match ${c.po_mask} exactly (e.g. ${C.poExample(c.po_mask)}).`);
       if (extra && !await confirmDialog(`You are invoicing ${C.fmtCenti(extra)} that is NOT recorded as approved.\nReason: ${v.extra_reason}`, { ok: 'Include anyway' })) return false;
@@ -319,7 +325,7 @@ function processPanel(inv) {
       ${c.po_required || c.po_mask ? step(!!inv.po_number, ++n, 'Add the PO number', inv.po_number ? h`<b class="po">${inv.po_number}</b>${issued ? '' : h` <button class="btn sm ghost" data-act="po">Change</button>`}` :
         h`Exactly ${c.po_mask} — no spaces. <div class="btn-row mt"><button class="btn sm primary" data-act="po">Enter PO number</button></div>`) : ''}
       ${step(issued, ++n, `Send only to ${c.invoice_send_to || 'the client'}`, issued ? `Sent ${C.fmtDate(inv.sent_at_utc)}` : blockers.length ? h`<span class="muted">Locked until: ${blockers.join(' · ')}</span>` :
-        h`Draft the email (PO and month only), send it from your own mail, then mark it sent here.<div class="btn-row mt"><button class="btn sm" data-act="draft-send">Draft email</button><button class="btn sm primary" data-act="sent">Mark as sent</button></div>`)}
+        h`1) Save the invoice as a PDF (it shows the PO). 2) Draft the email and attach that PDF in your mail app. 3) Send, then mark it sent here.<div class="btn-row mt"><button class="btn sm" data-act="print">Save invoice PDF</button><button class="btn sm" data-act="draft-send">Draft email</button><button class="btn sm primary" data-act="sent">Mark as sent</button></div>`)}
     </ol>
     ${c.invoice_process_notes ? h`<details class="mt"><summary class="small">Client's rules</summary><p class="small pre">${c.invoice_process_notes}</p></details>` : ''}
   </div>`;
@@ -336,7 +342,9 @@ function detail(inv) {
   const issued = C.invoiceIssued(inv);
   const { el, close } = openDialog({
     title: `Invoice ${inv.invoice_number}`, wide: true,
-    body: h`${processPanel(inv)}<dl class="kv">
+    body: h`${!issued && !profile()?.address ? h`<div class="warnbox">Your address isn't set, so it won't appear on the invoice. Add it in <a href="#/settings">Settings → Freelancer profile</a>.</div>` : ''}
+      ${!issued && poLookalike(c, inv.invoice_number) ? h`<div class="warnbox">This invoice number looks like a PO number. Change it before sending. <button class="btn sm" data-act="renumber">Change number</button></div>` : ''}
+      ${processPanel(inv)}<dl class="kv">
         <dt>Status</dt><dd>${badge(status, KIND[status])}</dd>
         <dt>Contract</dt><dd>${contractLabel(c)}</dd>
         ${inv.po_number ? h`<dt>PO number</dt><dd><b class="po">${inv.po_number}</b></dd>` : ''}
@@ -363,7 +371,7 @@ function detail(inv) {
         { label: 'Amount', cls: 'num', render: p => C.fmtMoney(p.amount_minor, p.currency) },
       ], pays, { empty: 'No payments recorded.' })}` : ''}`,
     actions: h`${inv.status !== 'Credited' ? h`<button class="btn danger ghost" data-act="credit">${issued ? 'Credit' : 'Cancel draft'}</button>` : ''}<span class="grow"></span>
-      ${issued ? h`<button class="btn" data-act="status">Change status</button>` : ''}<button class="btn" data-act="file">Attach file</button><button class="btn" data-act="print">Print / PDF</button>
+      ${issued ? h`<button class="btn" data-act="status">Change status</button>` : h`<button class="btn" data-act="renumber">Change number</button>`}<button class="btn" data-act="file">Attach file</button><button class="btn" data-act="print">Invoice PDF</button>
       ${issued ? h`<button class="btn primary" data-act="pay">Record payment</button>` : hasProcess(c) ? '' : h`<button class="btn primary" data-act="sent">Mark as sent</button>`}`,
   });
   const reopen = () => setTimeout(() => detail(get('invoices', inv.id)), 250);
@@ -383,6 +391,22 @@ function detail(inv) {
       return reopen();
     }
     if (act === 'po') { close(); await poForm(inv); return reopen(); }
+    if (act === 'renumber') {
+      close();
+      await formModal({
+        title: 'Change invoice number', values: { number: inv.invoice_number },
+        intro: h`<p class="note">Your own reference for this invoice — not the client's PO number.</p>`,
+        fields: [{ name: 'number', label: 'Invoice number', required: true, attrs: { spellcheck: 'false', autocomplete: 'off' } }],
+        onSubmit: async v => {
+          const n = v.number.trim();
+          if (poLookalike(c, n)) throw new Error(`That looks like a PO number (${c.po_mask}). Use your own prefix, e.g. your initials.`);
+          if (S.invoices.some(i => i.id !== inv.id && i.invoice_number === n && get('contracts', i.contract_id)?.employer_id === c.employer_id)) throw new Error('That invoice number is already used for this employer.');
+          await save('invoices', { id: inv.id, invoice_number: n, previous_invoice_number: inv.invoice_number }, { reason: 'Invoice number changed before sending', action: 'renumber' });
+          toast(`Invoice number is now ${n}`);
+        },
+      });
+      return reopen();
+    }
     if (act === 'sent') { close(); await markSent(inv); return reopen(); }
     if (act === 'status') {
       close();

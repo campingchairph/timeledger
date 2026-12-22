@@ -5,6 +5,7 @@ import * as M from '../metrics.js';
 import { rateFor, refreshAll, neededPairs } from '../fx.js';
 import { fmtDateTime } from '../tz.js';
 import { phpEstimate } from './dashboard.js';
+import { removePayment } from './invoices.js';
 
 let mode = 'all', from = '', to = '';
 
@@ -85,13 +86,15 @@ export function render(el) {
         { label: 'Reference', render: p => p.payment_reference || '' },
         { label: 'Account', render: p => p.account_label || '' },
         { label: 'Amount', cls: 'num', render: p => C.fmtMoney(p.amount_minor, p.currency) },
+        { label: '', render: p => h`<button class="btn sm danger ghost" data-unpay="${p.id}">Remove</button>` },
       ], S.payments.filter(p => cids.has(get('invoices', p.invoice_id)?.contract_id) && C.inRange(p.received_at_utc.slice(0, 10), f, tt)).sort((a, b) => b.received_at_utc.localeCompare(a.received_at_utc)), { empty: 'No payments recorded.' })}
     </section>`);
 
   el.onclick = async e => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.mode) { mode = b.dataset.mode; render(el); }
+    if (b.dataset.unpay) await removePayment(get('payments', b.dataset.unpay));
+    else if (b.dataset.mode) { mode = b.dataset.mode; render(el); }
     else if ('refresh' in b.dataset) { b.disabled = true; await refreshAll(true); b.disabled = false; render(el); toast('Rates refreshed where available'); }
     else if (b.dataset.override) {
       const key = b.dataset.override, ov = settings().fx?.overrides?.[key];

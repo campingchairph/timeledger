@@ -1,4 +1,4 @@
-import { S, get, save, today, scopeContractIds, contractLabel, defaultContractId, profile, nowIso, employerName } from '../store.js';
+import { S, get, save, remove, today, scopeContractIds, contractLabel, defaultContractId, profile, nowIso, employerName } from '../store.js';
 import { h, mount, table, badge, openDialog, formModal, askReason, toast, contractOptions, confirmDialog } from '../ui.js';
 import * as C from '../calc.js';
 import * as M from '../metrics.js';
@@ -364,11 +364,12 @@ function detail(inv) {
         { label: 'Hours', cls: 'num', render: a => a.hours_allocated + ' h' },
         { label: 'Amount', cls: 'num', render: a => C.fmtMoney(a.amount_minor, inv.currency) },
       ], allocs)}
-      ${issued ? h`<h3 class="mt">Payments</h3>${table([
+      ${issued || pays.length ? h`<h3 class="mt">Payments</h3>${table([
         { label: 'Date', render: p => C.fmtDate(p.received_at_utc) },
         { label: 'Reference', render: p => p.payment_reference || '' },
         { label: 'Account', render: p => p.account_label || '' },
         { label: 'Amount', cls: 'num', render: p => C.fmtMoney(p.amount_minor, p.currency) },
+        { label: '', render: p => h`<button class="btn sm danger ghost" data-act="unpay" data-pay-id="${p.id}">Remove</button>` },
       ], pays, { empty: 'No payments recorded.' })}` : ''}`,
     actions: h`${inv.status !== 'Credited' ? h`<button class="btn danger ghost" data-act="credit">${issued ? 'Credit' : 'Cancel draft'}</button>` : ''}<span class="grow"></span>
       ${issued ? h`<button class="btn" data-act="status">Change status</button>` : h`<button class="btn" data-act="renumber">Change number</button>`}<button class="btn" data-act="file">Attach file</button><button class="btn" data-act="print">Invoice PDF</button>
@@ -384,6 +385,12 @@ function detail(inv) {
     if (act === 'draft-send') return emailDraft(invoiceEmail(get('invoices', inv.id)), `Email to ${c.invoice_send_to}`);
     if (act === 'file') { close(); return A.uploadEvidence({ contract_id: inv.contract_id, related_work_date: inv.invoice_date, evidence_type: 'submitted_invoice', description: `Invoice ${inv.invoice_number}` }); }
     if (act === 'pay') { close(); return paymentForm(inv); }
+    if (act === 'unpay') {
+      const p = get('payments', e.target.closest('[data-pay-id]').dataset.payId);
+      close();
+      await removePayment(p);
+      return reopen();
+    }
     if (act === 'confirmed') {
       close();
       await save('invoices', { id: inv.id, status: 'Awaiting PO', confirmation_sent_at: nowIso(), confirmation_to: c.preinvoice_contact_email }, { action: 'confirmation sent' });
@@ -472,6 +479,23 @@ async function markSent(inv) {
   });
 }
 
+// Undo a payment recorded by mistake (e.g. entered twice). The deletion and its reason stay in the
+// audit log; any remittance file stays in the Evidence Vault.
+export async function removePayment(p) {
+  if (!p) return false;
+  const inv = get('invoices', p.invoice_id);
+  const twin = S.payments.find(x => x.id !== p.id && x.invoice_id === p.invoice_id && x.amount_minor === p.amount_minor && x.received_at_utc.slice(0, 10) === p.received_at_utc.slice(0, 10));
+  const ok = await confirmDialog(
+    `Remove the payment of ${C.fmtMoney(p.amount_minor, p.currency)} received ${C.fmtDate(p.received_at_utc)}${inv ? ` for invoice ${inv.invoice_number}` : ''}?${twin ? '\n\nThere is another payment with the same amount and date — this looks like a duplicate.' : ''}\n\nThe invoice's paid and outstanding amounts update straight away.`,
+    { title: 'Remove payment', ok: 'Remove payment', danger: true });
+  if (!ok) return false;
+  const reason = await askReason('Why are you removing this payment?', 'Reason (kept in the audit history)');
+  if (!reason) return false;
+  await remove('payments', p.id, { reason });
+  toast('Payment removed');
+  return true;
+}
+
 async function paymentForm(inv) {
   const out = C.invoiceOutstanding(inv, S.payments);
   return formModal({
@@ -489,6 +513,8 @@ async function paymentForm(inv) {
     onSubmit: async v => {
       const amt = C.toMinor(v.amount);
       if (!(amt > 0)) throw new Error('Enter an amount greater than zero.');
+      if (S.payments.some(p => p.invoice_id === inv.id && p.amount_minor === amt && p.received_at_utc.slice(0, 10) === v.received) &&
+        !await confirmDialog(`A payment of ${C.fmtMoney(amt, inv.currency)} on ${C.fmtDate(v.received)} is already recorded for this invoice. Record a second one?`, { ok: 'Record another' })) return false;
       if (amt > out && !await confirmDialog(`This payment is more than the outstanding balance (${C.fmtMoney(out, inv.currency)}). Record it anyway?`)) return false;
       const ev = v.files?.length ? await A.storeEvidenceFiles(v.files, { contract_id: inv.contract_id, related_work_date: v.received, evidence_type: 'payment_confirmation', provided_by: 'client', description: `Payment for ${inv.invoice_number}` }) : [];
       await save('payments', { invoice_id: inv.id, received_at_utc: new Date(v.received + 'T12:00:00Z').toISOString(), amount_minor: amt, currency: inv.currency, account_label: v.account_label, payment_reference: v.payment_reference, evidence_file_id: ev[0]?.id || null, notes: v.notes });

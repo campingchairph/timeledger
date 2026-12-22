@@ -4,6 +4,7 @@ import { h, mount, fieldHtml, readForm, toast, download, confirmDialog, imageToD
 import * as C from '../calc.js';
 import { allZones, allCurrencies, fmtDateTime } from '../tz.js';
 import { PROVIDERS, refreshAll } from '../fx.js';
+import { APP_VERSION } from '../version.js';
 
 let auditFilter = '';
 export const skipRerender = table => table === 'fx';
@@ -41,6 +42,7 @@ export function render(el) {
         <div class="btn-row mt"><label class="btn">Restore from backup…<input type="file" accept="application/json,.json" data-restore hidden></label><button class="btn" data-csv>Export time entries CSV</button></div>
         <p class="small muted mt">Last backup: ${settings().lastBackupAt ? fmtDateTime(settings().lastBackupAt, homeTz()) : 'never'} · ${Object.entries(counts).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ')}</p>
         <p class="small muted" data-storage></p>
+        <p class="small muted">App version: <b>${APP_VERSION}</b></p>
       </section>
       <section class="panel"><div class="panel-head"><h2>Exchange rates</h2></div>
         <form class="form-grid" data-fx onsubmit="return false">

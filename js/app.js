@@ -183,6 +183,26 @@ function onboarding() {
   el.querySelector('[data-edit]').onclick = () => { finish(); close(); location.hash = '#/employers'; };
 }
 
+// ---------- updates ----------
+
+// The service worker serves the cached app first, so without help a new release only shows after a
+// second reopen. Check for a new version on open and whenever the app comes back to the foreground,
+// and reload once as soon as the new version takes over (never while a form is open).
+function registerServiceWorker() {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    const reload = () => { if (!reloaded) { reloaded = true; location.reload(); } };
+    if (!document.querySelector('dialog[open]')) return reload();
+    toast('An update is ready — it will load when you close this window.', 'ok', 5000);
+    const wait = setInterval(() => { if (!document.querySelector('dialog[open]')) { clearInterval(wait); reload(); } }, 1000);
+  });
+  navigator.serviceWorker.register('./sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
+
 // ---------- boot ----------
 
 async function boot() {
@@ -213,7 +233,7 @@ async function boot() {
   const fxLoop = () => refreshAll().catch(() => {}).finally(() => setTimeout(fxLoop, 5 * 60000));
   setTimeout(fxLoop, 1500);
 
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') registerServiceWorker();
   navigator.storage?.persisted?.().then(p => { if (!p) navigator.storage.persist?.(); });
 }
 

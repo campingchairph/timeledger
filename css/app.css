@@ -139,7 +139,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .btn.primary:hover { background: var(--ink-2); }
 .btn.accent { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
-.btn.danger.ghost { background: none; color: var(--bad); border-color: transparent; }
+.btn.danger.ghost { background: none; color: var(--bad); border-color: var(--bad-soft); }
+.btn.danger.ghost:hover { background: var(--bad-soft); }
 .btn.ghost { background: none; border-color: transparent; }
 .btn.ghost:hover { background: var(--info-soft); }
 .btn.sm { padding: 5px 12px; min-height: 32px; font-size: 12.5px; }

@@ -77,18 +77,30 @@ export function openDialog({ title, body, wide = false, onMount, actions }) {
   mount(d, h`<div class="sheet-head"><h2>${title}</h2><button type="button" class="icon-btn" data-close aria-label="Close">✕</button></div>
     <div class="sheet-body">${body}</div>${actions ? h`<div class="sheet-foot">${actions}</div>` : ''}`);
   document.body.append(d);
-  const close = () => { d.close(); };
-  d.addEventListener('close', () => d.remove());
+  // Close handlers run directly from close(), not only from the native 'close' event, which some
+  // browsers delay or drop while the page is hidden. The event still covers Escape-key closes.
+  const handlers = [];
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    for (const fn of handlers) fn();
+    d.remove();
+  };
+  const nativeClose = d.close.bind(d);
+  const close = () => { if (d.open) nativeClose(); finish(); };
+  d.close = close; // views calling el.close() get the same cleanup
+  d.addEventListener('close', finish);
   d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) close(); });
   d.showModal();
   onMount?.(d, close);
-  return { el: d, close };
+  return { el: d, close, onClose: fn => handlers.push(fn) };
 }
 
 export function confirmDialog(message, { title = 'Please confirm', ok = 'Confirm', danger = false, typeToConfirm } = {}) {
   return new Promise(resolve => {
     let result = false;
-    const { el, close } = openDialog({
+    const { el, close, onClose } = openDialog({
       title,
       body: h`<p class="pre">${message}</p>${typeToConfirm ? h`<label class="field"><span>Type <b>${typeToConfirm}</b> to confirm</span><input data-typed autocomplete="off"></label>` : ''}`,
       actions: h`<button class="btn ghost" data-close>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${ok}</button>`,
@@ -97,7 +109,7 @@ export function confirmDialog(message, { title = 'Please confirm', ok = 'Confirm
       if (typeToConfirm && el.querySelector('[data-typed]').value.trim() !== typeToConfirm) { toast('Text does not match', 'warn'); return; }
       result = true; close();
     };
-    el.addEventListener('close', () => resolve(result));
+    onClose(() => resolve(result));
   });
 }
 
@@ -151,7 +163,7 @@ export function readForm(form, fields) {
 export function formModal({ title, fields, values = {}, submitLabel = 'Save', onSubmit, onInput, onMount, wide, extraActions, intro }) {
   return new Promise(resolve => {
     let settled = false;
-    const { el, close } = openDialog({
+    const { el, close, onClose } = openDialog({
       title, wide,
       body: h`${intro || ''}<form class="form-grid" novalidate>${fields.map(f => fieldHtml(f, values[f.name]))}<p class="form-error full" hidden></p><button hidden></button></form>`,
       actions: h`${extraActions || ''}<span class="grow"></span><button class="btn ghost" data-close type="button">Cancel</button><button class="btn primary" data-submit type="button">${submitLabel}</button>`,
@@ -172,7 +184,7 @@ export function formModal({ title, fields, values = {}, submitLabel = 'Save', on
     form.addEventListener('submit', e => { e.preventDefault(); submit(); });
     if (onInput) { const fire = () => onInput(readForm(form, fields), form); form.addEventListener('input', fire); form.addEventListener('change', fire); fire(); }
     onMount?.(el, form, close);
-    el.addEventListener('close', () => { if (!settled) resolve(null); });
+    onClose(() => { if (!settled) resolve(null); });
     form.querySelector('input:not([type=hidden]):not([type=checkbox]),textarea,select')?.focus({ preventScroll: true });
   });
 }

@@ -371,7 +371,7 @@ function detail(inv) {
         { label: 'Amount', cls: 'num', render: p => C.fmtMoney(p.amount_minor, p.currency) },
         { label: '', render: p => h`<button class="btn sm danger ghost" data-act="unpay" data-pay-id="${p.id}">Remove</button>` },
       ], pays, { empty: 'No payments recorded.' })}` : ''}`,
-    actions: h`${inv.status !== 'Credited' ? h`<button class="btn danger ghost" data-act="credit">${issued ? 'Credit' : 'Cancel draft'}</button>` : ''}<span class="grow"></span>
+    actions: h`<button class="btn danger ghost" data-act="delete">Delete</button>${inv.status !== 'Credited' ? h`<button class="btn danger ghost" data-act="credit">${issued ? 'Credit' : 'Cancel draft'}</button>` : ''}<span class="grow"></span>
       ${issued ? h`<button class="btn" data-act="status">Change status</button>` : h`<button class="btn" data-act="renumber">Change number</button>`}<button class="btn" data-act="file">Attach file</button><button class="btn" data-act="print">Invoice PDF</button>
       ${issued ? h`<button class="btn primary" data-act="pay">Record payment</button>` : hasProcess(c) ? '' : h`<button class="btn primary" data-act="sent">Mark as sent</button>`}`,
   });
@@ -385,6 +385,11 @@ function detail(inv) {
     if (act === 'draft-send') return emailDraft(invoiceEmail(get('invoices', inv.id)), `Email to ${c.invoice_send_to}`);
     if (act === 'file') { close(); return A.uploadEvidence({ contract_id: inv.contract_id, related_work_date: inv.invoice_date, evidence_type: 'submitted_invoice', description: `Invoice ${inv.invoice_number}` }); }
     if (act === 'pay') { close(); return paymentForm(inv); }
+    if (act === 'delete') {
+      close();
+      if (!await deleteInvoice(get('invoices', inv.id))) reopen();
+      return;
+    }
     if (act === 'unpay') {
       const p = get('payments', e.target.closest('[data-pay-id]').dataset.payId);
       close();
@@ -477,6 +482,30 @@ async function markSent(inv) {
       toast(`${inv.invoice_number} marked as sent`);
     },
   });
+}
+
+// Permanently delete an invoice created by mistake, with its payments and approval allocations
+// (so the approved hours can be invoiced again). The deletion and reason stay in the audit log;
+// evidence files linked to it stay in the Evidence Vault.
+async function deleteInvoice(inv) {
+  if (!inv) return false;
+  const pays = S.payments.filter(p => p.invoice_id === inv.id);
+  const allocs = S.allocations.filter(a => a.invoice_id === inv.id);
+  const lines = [
+    `Permanently delete invoice ${inv.invoice_number}${inv.po_number ? ` (PO ${inv.po_number})` : ''} for ${C.fmtMoney(C.invoiceTotal(inv), inv.currency)}?`,
+    C.invoiceIssued(inv) ? 'It is marked as sent. Deleting it here only changes your own records — it does not recall anything you sent to the client.' : '',
+    pays.length ? `Its ${pays.length} recorded payment${pays.length > 1 ? 's' : ''} (${C.fmtMoney(C.invoicePaid(inv, S.payments), inv.currency)}) will be deleted too.` : '',
+    allocs.length ? `Its ${C.fmtCenti(allocs.reduce((x, a) => x + C.toCenti(a.hours_allocated), 0))} of approved hours become available to invoice again.` : '',
+    'This cannot be undone (a record stays in the audit history).',
+  ].filter(Boolean);
+  if (!await confirmDialog(lines.join('\n\n'), { title: 'Delete invoice', ok: 'Delete permanently', danger: true, typeToConfirm: 'DELETE' })) return false;
+  const reason = await askReason(`Why are you deleting ${inv.invoice_number}?`, 'Reason (kept in the audit history)');
+  if (!reason) return false;
+  for (const p of pays) await remove('payments', p.id, { reason: `Invoice ${inv.invoice_number} deleted: ${reason}` });
+  for (const a of allocs) await remove('allocations', a.id, { reason: `Invoice ${inv.invoice_number} deleted: ${reason}` });
+  await remove('invoices', inv.id, { reason });
+  toast(`Invoice ${inv.invoice_number} deleted`);
+  return true;
 }
 
 // Undo a payment recorded by mistake (e.g. entered twice). The deletion and its reason stay in the

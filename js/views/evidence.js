@@ -72,7 +72,7 @@ export async function detail(f) {
   const tz = homeTz();
   const isImg = f.mime_type.startsWith('image/'), isPdf = f.mime_type === 'application/pdf';
   const copies = S.evidence.filter(x => x.original_id === f.id);
-  const { el } = openDialog({
+  const { el, onClose } = openDialog({
     title: f.original_filename, wide: true,
     body: h`${!url ? h`<div class="badbox">The stored file could not be found.</div>` : isImg ? h`<img class="preview-img" src="${url}" alt="">` : isPdf ? h`<iframe class="preview-frame" src="${url}" title="PDF preview"></iframe>` : h`<div class="note">No inline preview for this file type — download to open it.</div>`}
       <dl class="kv mt">
@@ -92,7 +92,7 @@ export async function detail(f) {
       </dl>`,
     actions: h`<button class="btn danger ghost" data-del>Delete</button><span class="grow"></span><button class="btn" data-copy>Add annotated copy</button><button class="btn" data-meta>Edit details</button>${url ? h`<button class="btn primary" data-dl>Download original</button>` : ''}`,
   });
-  el.addEventListener('close', () => url && URL.revokeObjectURL(url));
+  onClose(() => url && URL.revokeObjectURL(url));
   el.querySelector('[data-dl]')?.addEventListener('click', () => download(f.original_filename, blob));
   el.querySelector('[data-meta]').onclick = async () => {
     el.close();
